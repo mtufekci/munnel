@@ -420,6 +420,33 @@ func (s *Server) rejectCode(conn net.Conn, msg, code string) error {
 	return fmt.Errorf("rejected: %s", msg)
 }
 
+// TunnelInfo describes a live tunnel for display (the sign-in portal).
+type TunnelInfo struct {
+	Name   string
+	URL    string
+	Since  time.Time
+	From   string // the client's address as the server saw it
+	Owner  string // portal account of its token (the own claim); "" if none
+	Signed bool   // opened with a signed token (portal, operator or enrollment)
+}
+
+// Tunnels lists the live tunnels, sorted by name.
+func (s *Server) Tunnels() []TunnelInfo {
+	clients := s.reg.List()
+	out := make([]TunnelInfo, 0, len(clients))
+	for _, c := range clients {
+		out = append(out, TunnelInfo{
+			Name:   c.Subdomain,
+			URL:    s.publicURL(c.Subdomain),
+			Since:  c.ConnectedAt,
+			From:   c.RemoteAddr,
+			Owner:  c.Owner,
+			Signed: c.TokenID != "",
+		})
+	}
+	return out
+}
+
 // PublicURL is the URL clients and browsers use for tunnel sub, or for the
 // apex when sub is "".
 func (s *Server) PublicURL(sub string) string { return s.publicURL(sub) }

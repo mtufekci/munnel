@@ -212,11 +212,24 @@ provider is on; ephemeral if unset, so sessions don't survive a restart).
 Google Workspace account sign in and mint their own signed token, scoped to
 one name or to any free name, valid 7, 30 or 90 days. The portal shows the
 token once, with the `~/.munnel/config` lines and the `munnel` command, and
-lists the live tunnels opened with that account's tokens. Names are first
-come, first served: the portal stores nothing and nobody owns a name. A
-token carries the account in its `own` claim, so the server log and the
+lists the live tunnels: the account's own (with their client address) and
+every tunnel on the server with who opened it (an email for portal tokens,
+"shared token" or "signed token, no account" otherwise, and no client
+address). Every signed-in teammate sees that list. Names are first come,
+first served: the portal stores nothing and nobody owns a name. A token
+carries the account in its `own` claim, so the server log and the
 dashboard can tell whose tunnel it is. Operator-reserved names are never
 minted.
+
+The portal also hands out the client. The image carries prebuilt clients
+for macOS (arm64, amd64), Linux (amd64, arm64) and Windows (amd64) in
+`/downloads` (`--downloads-dir`), served at `/download/munnel-<os>-<arch>`.
+`https://tunnels.momentumpay.xyz/install.sh` is a POSIX `sh` installer: it
+downloads the right client, puts it on the PATH and writes
+`~/.munnel/config` for this server. The token page shows it as one line:
+`curl -fsSL https://tunnels.momentumpay.xyz/install.sh | sh -s -- --token '<token>'`.
+Both are public (no secret in them, and a terminal has no session). The
+clients are built from the deployed commit, so a deploy updates them.
 
 It runs inside `munnel-server` (no new container, port or DNS record). Caddy's
 apex block already proxies `/app`, `/login`, `/auth/callback` and `/logout`.
@@ -283,8 +296,9 @@ them off sooner:
 
 With the sign-in portal on (§4), a dev signs in at
 `https://tunnels.momentumpay.xyz/app`, creates a token, and runs the
-installer with it (the page shows the exact lines). Otherwise, devs clone
-this repo and run the installer with the shared token (§4):
+one-line installer the page shows (macOS/Linux; Windows downloads
+`munnel.exe` there). No checkout or Go toolchain is needed. Otherwise, devs
+clone this repo and run the installer with the shared token (§4):
 
 ```bash
 git clone <repo> && cd munnel

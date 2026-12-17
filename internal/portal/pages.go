@@ -15,7 +15,10 @@ var pages = template.Must(template.New("portal").Funcs(template.FuncMap{
 // appPage is the dashboard.
 type appPage struct {
 	Email, Name, CSRF string
-	Tunnels           []Tunnel
+	Mine              []Tunnel // opened with this account's tokens, with client address
+	All               []Tunnel // every live tunnel; the page leaves out others' addresses
+	Downloads         []download
+	BaseURL           string
 	TTLs              any
 	DefaultTTL        string
 	FormName          string // refilled after an error
@@ -29,6 +32,8 @@ type appPage struct {
 // tokenPage shows a freshly minted token, once.
 type tokenPage struct {
 	Email, CSRF string
+	BaseURL     string
+	Downloads   []download
 	Token, ID   string
 	Name        string // "" = any free name
 	Expires     time.Time
@@ -44,11 +49,21 @@ type messagePage struct {
 }
 
 func (p *Portal) renderApp(w http.ResponseWriter, status int, s session, formName, errMsg string) {
+	all := p.cfg.Tunnels()
+	var mine []Tunnel
+	for _, t := range all {
+		if t.Owner == s.Email {
+			mine = append(mine, t)
+		}
+	}
 	p.render(w, status, "app", appPage{
 		Email:       s.Email,
 		Name:        s.Name,
 		CSRF:        s.CSRF,
-		Tunnels:     p.cfg.Tunnels(s.Email),
+		Mine:        mine,
+		All:         all,
+		Downloads:   p.downloads(),
+		BaseURL:     p.cfg.BaseURL,
 		TTLs:        ttlChoices,
 		DefaultTTL:  defaultTTLChoice,
 		FormName:    formName,
@@ -62,6 +77,7 @@ func (p *Portal) renderApp(w http.ResponseWriter, status int, s session, formNam
 
 func (p *Portal) renderToken(w http.ResponseWriter, s session, tp tokenPage) {
 	tp.Email, tp.CSRF = s.Email, s.CSRF
+	tp.BaseURL, tp.Downloads = p.cfg.BaseURL, p.downloads()
 	tp.RunName = tp.Name
 	if tp.RunName == "" {
 		tp.RunName = exampleName(s.Email)
@@ -145,6 +161,8 @@ td,th{text-align:left;padding:.45rem .3rem;border-bottom:1px solid #2a2320}
 th{color:#7d766f;font-weight:400}
 .dot{display:inline-block;width:.5rem;height:.5rem;border-radius:50%;background:#5eead4;margin-right:.4rem}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:.3rem 1rem;font-size:.85rem;margin:1rem 0 0}
+.muted{color:#7d766f}
+ul.dl{padding-left:1.1rem;margin:.3rem 0 1rem}
 dt{color:#7d766f}dd{margin:0}
 </style>
 </head>
@@ -173,12 +191,26 @@ const appTpl = `
 </form>
 
 <h2>Your live tunnels</h2>
-{{if .Tunnels}}<table><tr><th>name</th><th>up for</th><th>from</th></tr>
-{{range .Tunnels}}<tr><td><span class="dot"></span><a href="{{.URL}}" rel="noopener">{{.Name}}</a></td><td>{{since .Since}}</td><td>{{.From}}</td></tr>{{end}}
+{{if .Mine}}<table><tr><th>name</th><th>up for</th><th>from</th></tr>
+{{range .Mine}}<tr><td><span class="dot"></span><a href="{{.URL}}" rel="noopener">{{.Name}}</a></td><td>{{since .Since}}</td><td>{{.From}}</td></tr>{{end}}
 </table>{{else}}<p>None right now. Tunnels opened with tokens from this page show up here.</p>{{end}}
 
-<h2>Using munnel</h2>
-<p>Install the client from a munnel checkout with <code>./install-dev.sh</code>, then run your app's port, e.g.</p>
+<h2>All live tunnels{{if .All}} ({{len .All}}){{end}}</h2>
+{{if .All}}<table><tr><th>name</th><th>opened by</th><th>up for</th></tr>
+{{range .All}}<tr><td><span class="dot"></span><a href="{{.URL}}" rel="noopener">{{.Name}}</a></td><td>{{if .Owner}}{{.Owner}}{{else if .Signed}}<span class="muted">signed token, no account</span>{{else}}<span class="muted">shared token</span>{{end}}</td><td>{{since .Since}}</td></tr>{{end}}
+</table>
+<p class="hint">Every signed-in teammate sees this list. "Shared token" and "signed token, no account" tunnels were opened without a portal token, so the server cannot say whose they are.</p>
+{{else}}<p>No tunnel is up on this server right now.</p>{{end}}
+
+<h2>Install the client</h2>
+{{if .Downloads}}<p>macOS or Linux, in a terminal:</p>
+<pre>curl -fsSL {{.BaseURL}}/install.sh | sh</pre>
+<p class="hint">It puts <code>munnel</code> on your PATH and points it at this server. Create a token above and the next page gives you the same line with <code>--token</code>, which saves it too.</p>
+<p>Or download it:</p>
+<ul class="dl">{{range .Downloads}}<li><a href="{{.URL}}">{{.Label}}</a></li>{{end}}</ul>
+<p class="hint">A file saved by the browser will not run as it is. On macOS make it runnable and clear the download quarantine: <code>chmod +x munnel-darwin-arm64 &amp;&amp; xattr -d com.apple.quarantine munnel-darwin-arm64</code> (use the file you downloaded), then move it onto your PATH as <code>munnel</code>. On Linux <code>chmod +x</code> is enough. On Windows, if SmartScreen warns, choose More info, then Run anyway. The curl line above does all of this for you.</p>
+{{else}}<p>Install the client from a munnel checkout with <code>./install-dev.sh</code>.</p>{{end}}
+<p>Then run your app's port, e.g.</p>
 <pre>munnel 3000 -s {{.ExampleName}}</pre>
 <p class="hint">and it shows up at {{.ExampleURL}}. The client talks to <code>{{.ConnectAddr}}</code>{{if .ConnectTLS}} over TLS{{end}}.</p>
 {{template "foot"}}{{end}}
@@ -196,13 +228,15 @@ const tokenTpl = `
 <dt>expires</dt><dd>{{date .Expires}}</dd>
 </dl>
 
-<h2>Save it</h2>
-<p>Set it in <code>~/.munnel/config</code> (the file <code>install-dev.sh</code> writes), replacing any <code>token=</code> line:</p>
+<h2>Set up this machine</h2>
+{{if .Downloads}}<p>macOS or Linux: install the client and save this token in one go.</p>
+<pre>curl -fsSL {{.BaseURL}}/install.sh | sh -s -- --token '{{.Token}}'</pre>
+<p class="hint">This replaces <code>~/.munnel/config</code>. Windows: <a href="/download/munnel-windows-amd64.exe">download munnel.exe</a> and put the lines below in <code>%USERPROFILE%\.munnel\config</code>.</p>
+<p>Client already installed? Set it in <code>~/.munnel/config</code>, replacing any <code>token=</code> line:</p>
+{{else}}<p>Set it in <code>~/.munnel/config</code> (the file <code>install-dev.sh</code> writes), replacing any <code>token=</code> line:</p>{{end}}
 <pre>server={{.ConnectAddr}}
 {{if .ConnectTLS}}tls=true
 {{end}}token={{.Token}}</pre>
-<p>Or, from a munnel checkout on a new machine:</p>
-<pre>./install-dev.sh --server {{.ConnectAddr}} --token '{{.Token}}'</pre>
 
 <h2>Run it</h2>
 <pre>munnel 3000 -s {{.RunName}}</pre>

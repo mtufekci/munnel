@@ -66,6 +66,9 @@ services:
       - --proxy-addr=:8080
       # Caddy's on-demand TLS check; deliberately not under `ports:`.
       - --ask-addr=:8081
+      # Prebuilt clients baked into the image; the portal offers them for
+      # download and /install.sh installs them.
+      - --downloads-dir=/downloads
       - --public-scheme=${MUNNEL_SCHEME:-https}
       - --public-port=443
       - --auth-tokens=${MUNNEL_TOKENS:-}

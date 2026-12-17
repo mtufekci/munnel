@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/mtufekci/munnel/internal/proto"
+	"github.com/mtufekci/munnel/internal/server"
 	"github.com/mtufekci/munnel/internal/token"
 )
 
@@ -39,6 +40,8 @@ const (
 	pathLogin    = "/login"
 	pathCallback = "/auth/callback"
 	pathLogout   = "/logout"
+	pathInstall  = "/install.sh"
+	pathDownload = "/download/" // + client file name
 )
 
 // Token lifetimes offered by the mint form. Nothing else is accepted, so 90
@@ -56,12 +59,7 @@ var ttlChoices = []struct {
 const defaultTTLChoice = "30d"
 
 // Tunnel is one live tunnel shown on the dashboard.
-type Tunnel struct {
-	Name  string
-	URL   string
-	Since time.Time
-	From  string // the client's address as the server saw it
-}
+type Tunnel = server.TunnelInfo
 
 // Config configures a Portal.
 type Config struct {
@@ -86,8 +84,10 @@ type Config struct {
 	// IsReserved reports operator-reserved names, which the portal never
 	// mints a token for.
 	IsReserved func(name string) bool
-	// Tunnels lists the live tunnels opened with an account's tokens.
-	Tunnels func(owner string) []Tunnel
+	// Tunnels lists every live tunnel (the server's Tunnels). The dashboard
+	// shows the signed-in account's own ones apart, with their client
+	// address, and everyone's without it.
+	Tunnels func() []Tunnel
 	// TunnelURL is the public URL of tunnel name.
 	TunnelURL func(name string) string
 
@@ -95,6 +95,12 @@ type Config struct {
 	// "tunnels.example.com:7002"; ConnectTLS adds --tls / tls=true.
 	ConnectAddr string
 	ConnectTLS  bool
+
+	// DownloadsDir holds the prebuilt clients (munnel-<os>-<arch>[.exe]),
+	// served at /download/<name> and fetched by /install.sh. Both are public:
+	// they hold no secret, and a terminal running the installer has no
+	// session. "" = no downloads and no installer.
+	DownloadsDir string
 
 	SessionTTL time.Duration // default 12h
 
@@ -117,7 +123,8 @@ type Portal struct {
 func New(cfg Config) (*Portal, error) {
 	cfg.BaseURL = strings.TrimRight(strings.ToLower(strings.TrimSpace(cfg.BaseURL)), "/")
 	u, err := url.Parse(cfg.BaseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" ||
+		strings.ContainsAny(cfg.BaseURL, "'\"\\ \t\n$`") {
 		return nil, fmt.Errorf("portal: base URL %q must be an origin like https://tunnels.example.com", cfg.BaseURL)
 	}
 	if cfg.ClientID == "" || cfg.ClientSecret == "" {
@@ -145,8 +152,8 @@ func New(cfg Config) (*Portal, error) {
 	if cfg.Mint == nil || cfg.IsReserved == nil || cfg.Tunnels == nil || cfg.TunnelURL == nil {
 		return nil, errors.New("portal: Mint, IsReserved, Tunnels and TunnelURL are required")
 	}
-	if cfg.ConnectAddr == "" {
-		return nil, errors.New("portal: a connect address is required")
+	if cfg.ConnectAddr == "" || strings.ContainsAny(cfg.ConnectAddr, "'\"\\ \t\n$`") {
+		return nil, fmt.Errorf("portal: connect address %q must be a plain host:port", cfg.ConnectAddr)
 	}
 	if len(cfg.Key) == 0 {
 		cfg.Key = []byte(randomString(32))
@@ -185,10 +192,10 @@ func (p *Portal) RedirectURI() string { return p.redirectURI }
 // Handles reports whether path is one of the portal's.
 func (p *Portal) Handles(path string) bool {
 	switch path {
-	case pathApp, pathToken, pathLogin, pathCallback, pathLogout:
+	case pathApp, pathToken, pathLogin, pathCallback, pathLogout, pathInstall:
 		return true
 	}
-	return false
+	return strings.HasPrefix(path, pathDownload)
 }
 
 // ServeHTTP serves the portal paths. The server calls it only for the apex
@@ -201,6 +208,14 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 
+	switch {
+	case r.URL.Path == pathInstall:
+		p.onlyMethod(w, r, http.MethodGet, p.handleInstallScript)
+		return
+	case strings.HasPrefix(r.URL.Path, pathDownload):
+		p.onlyMethod(w, r, http.MethodGet, p.handleDownload)
+		return
+	}
 	switch r.URL.Path {
 	case pathApp:
 		p.onlyMethod(w, r, http.MethodGet, p.handleApp)

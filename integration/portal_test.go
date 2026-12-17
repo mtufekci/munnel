@@ -21,7 +21,11 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -123,13 +127,32 @@ type portalEnv struct {
 	base      string // http://localhost:<port>, the portal's origin
 	proxyAddr string
 	google    *fakeGoogle
+	downloads string // the portal's downloads dir (fake clients)
 }
 
+// sharedToken is a static token, like the team's shared dev token.
+const sharedToken = "shared-test-token"
+
+// fakeClient is what the fake downloads dir holds for a client file: a
+// script, so an installed copy can be told apart and run.
+func fakeClient(name string) string { return "#!/bin/sh\necho fake " + name + "\n" }
+
 // startPortal runs a server with the portal on, for momentouspay.com
-// accounts, with "ops" reserved by the operator.
+// accounts, with "ops" reserved by the operator, a shared static token, and
+// fake clients (plus a stray file the portal must never serve) to download.
 func startPortal(t *testing.T) *portalEnv {
 	t.Helper()
+	downloads := t.TempDir()
+	for _, name := range []string{"munnel-darwin-arm64", "munnel-darwin-amd64", "munnel-linux-amd64", "munnel-linux-arm64", "munnel-windows-amd64.exe"} {
+		if err := os.WriteFile(filepath.Join(downloads, name), []byte(fakeClient(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(downloads, "notes.txt"), []byte("not for download"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	auth, err := server.NewAuthenticatorWith(server.AuthOptions{
+		Tokens:     sharedToken,
 		SigningKey: portalSigningKey,
 		Reserved:   "ops tok_0123456789abcdef",
 	})
@@ -165,17 +188,12 @@ func startPortal(t *testing.T) *portalEnv {
 		Mint:           auth.Mint,
 		IsReserved:     auth.IsReserved,
 		TunnelURL:      srv.PublicURL,
-		Tunnels: func(owner string) []portal.Tunnel {
-			var out []portal.Tunnel
-			for _, c := range srv.Registry().OwnedBy(owner) {
-				out = append(out, portal.Tunnel{Name: c.Subdomain, URL: srv.PublicURL(c.Subdomain), Since: c.ConnectedAt, From: c.RemoteAddr})
-			}
-			return out
-		},
-		ConnectAddr: srv.ControlListener().Addr().String(),
-		AuthURL:     g.srv.URL + "/auth",
-		TokenURL:    g.srv.URL + "/token",
-		Logger:      quiet,
+		Tunnels:        srv.Tunnels,
+		ConnectAddr:    srv.ControlListener().Addr().String(),
+		DownloadsDir:   downloads,
+		AuthURL:        g.srv.URL + "/auth",
+		TokenURL:       g.srv.URL + "/token",
+		Logger:         quiet,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +202,7 @@ func startPortal(t *testing.T) *portalEnv {
 	ctx, cancel := context.WithCancel(context.Background())
 	go srv.ListenAndServe(ctx)
 	t.Cleanup(cancel)
-	return &portalEnv{srv: srv, base: base, proxyAddr: proxyAddr, google: g}
+	return &portalEnv{srv: srv, base: base, proxyAddr: proxyAddr, google: g, downloads: downloads}
 }
 
 // browser is a cookie-keeping client that does not follow redirects and
@@ -302,6 +320,31 @@ func (e *portalEnv) mint(t *testing.T, b *http.Client, origin string, form url.V
 	return resp.StatusCode, ""
 }
 
+// sections splits a dashboard into its "Your live tunnels" and "All live
+// tunnels" parts.
+func sections(t *testing.T, body string) (mine, all string) {
+	t.Helper()
+	i := strings.Index(body, "<h2>Your live tunnels</h2>")
+	j := strings.Index(body, "<h2>All live tunnels")
+	k := strings.Index(body, "<h2>Install the client</h2>")
+	if i < 0 || j < i || k < j {
+		t.Fatal("dashboard is missing its tunnel sections")
+	}
+	return body[i:j], body[j:k]
+}
+
+// tunnelFrom is the client address the server recorded for tunnel name.
+func (e *portalEnv) tunnelFrom(t *testing.T, name string) string {
+	t.Helper()
+	for _, tu := range e.srv.Tunnels() {
+		if tu.Name == name {
+			return tu.From
+		}
+	}
+	t.Fatalf("no live tunnel %q", name)
+	return ""
+}
+
 // signedOut reports whether the browser has no portal session.
 func (e *portalEnv) signedOut(t *testing.T, b *http.Client) bool {
 	t.Helper()
@@ -350,18 +393,39 @@ func TestPortal_SignInMintAndTunnel(t *testing.T) {
 	if !ok || sub != "alice-api" {
 		t.Fatalf("tunnel with the portal token: ok=%v sub=%q msg=%q, want alice-api", ok, sub, msg)
 	}
+	aliceFrom := env.tunnelFrom(t, "alice-api")
 	body, _ = env.dashboard(t, b)
-	if !strings.Contains(body, ">alice-api</a>") {
-		t.Fatal("dashboard does not list the live tunnel")
+	if mine, _ := sections(t, body); !strings.Contains(mine, ">alice-api</a>") || !strings.Contains(mine, aliceFrom) {
+		t.Fatal("alice's dashboard does not list her tunnel, with its address, under her tunnels")
 	}
 
-	// Another account sees only its own tunnels.
+	// A tunnel on the shared static token has no account behind it.
+	if ok, _, msg := tryConnect(t, client.Config{
+		LocalPort: serverPort(t, local.URL), ServerAddr: env.srv.ControlListener().Addr().String(),
+		Subdomain: "team-demo", Token: sharedToken,
+	}); !ok {
+		t.Fatalf("shared-token tunnel refused: %s", msg)
+	}
+
+	// Another account sees every live tunnel and who opened it, but only its
+	// own under its tunnels, and nobody else's client address.
 	bob := env.browser(t)
 	if resp, _ := env.signIn(t, bob, companyClaims("bob@momentouspay.com")); resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("bob's sign-in: status %d", resp.StatusCode)
 	}
-	if body, _ := env.dashboard(t, bob); strings.Contains(body, "alice-api") {
-		t.Fatal("bob's dashboard lists alice's tunnel")
+	body, _ = env.dashboard(t, bob)
+	mine, all := sections(t, body)
+	if strings.Contains(mine, "alice-api") {
+		t.Fatal("bob's own tunnels list alice's tunnel")
+	}
+	if !strings.Contains(all, ">alice-api</a>") || !strings.Contains(all, "alice@momentouspay.com") {
+		t.Fatal("bob's dashboard does not show alice's tunnel and owner under all tunnels")
+	}
+	if !strings.Contains(all, ">team-demo</a>") || !strings.Contains(all, "shared token") {
+		t.Fatal("bob's dashboard does not show the shared-token tunnel as such")
+	}
+	if strings.Contains(body, aliceFrom) || strings.Contains(body, env.tunnelFrom(t, "team-demo")) {
+		t.Fatal("bob's dashboard shows another client's address")
 	}
 
 	// Signing out ends the session.
@@ -544,5 +608,114 @@ func TestPortal_ApexOnly(t *testing.T) {
 	// The landing page links to the portal.
 	if _, body := get(t, b, env.base+"/"); !strings.Contains(body, `href="/app"`) {
 		t.Fatal("landing page has no sign-in link")
+	}
+}
+
+func TestPortal_Downloads(t *testing.T) {
+	env := startPortal(t)
+	anon := env.browser(t) // no session: a terminal running the installer has none
+
+	resp, body := get(t, anon, env.base+"/download/munnel-linux-amd64")
+	if resp.StatusCode != http.StatusOK || body != fakeClient("munnel-linux-amd64") {
+		t.Fatalf("client download: status %d, body %q", resp.StatusCode, body)
+	}
+	if cd := resp.Header.Get("Content-Disposition"); !strings.Contains(cd, `attachment; filename="munnel-linux-amd64"`) {
+		t.Fatalf("Content-Disposition = %q", cd)
+	}
+	// Only the known client names are served, whatever else the folder holds.
+	for _, path := range []string{"/download/notes.txt", "/download/", "/download/..%2fnotes.txt", "/download/munnel-plan9-amd64"} {
+		if resp, _ := get(t, anon, env.base+path); resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s: status %d, want 404", path, resp.StatusCode)
+		}
+	}
+
+	resp, script := get(t, anon, env.base+"/install.sh")
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(script, "#!/bin/sh") ||
+		!strings.Contains(script, "BASE='"+env.base+"'") ||
+		!strings.Contains(script, "SERVER='"+env.srv.ControlListener().Addr().String()+"'") {
+		t.Fatalf("install.sh: status %d, script:\n%s", resp.StatusCode, script)
+	}
+
+	// The signed-in pages point at both.
+	b := env.browser(t)
+	env.signIn(t, b, companyClaims("gina@momentouspay.com"))
+	body, csrf := env.dashboard(t, b)
+	if !strings.Contains(body, "curl -fsSL "+env.base+"/install.sh | sh") || !strings.Contains(body, `href="/download/munnel-darwin-arm64"`) {
+		t.Fatal("dashboard has no installer line or download links")
+	}
+	req, _ := http.NewRequest(http.MethodPost, env.base+"/app/token", strings.NewReader(url.Values{"csrf": {csrf}, "ttl": {"7d"}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", env.base)
+	resp, err := b.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	tok := tokenRE.FindStringSubmatch(string(page))
+	if tok == nil || !strings.Contains(string(page), "install.sh | sh -s -- --token '"+tok[1]+"'") {
+		t.Fatal("token page has no one-line install with the token")
+	}
+}
+
+// TestPortal_InstallScript runs the served installer the way the pages say:
+// curl … | sh -s -- --token, into a scratch HOME.
+func TestPortal_InstallScript(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("the installer is for macOS and Linux")
+	}
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl not found")
+	}
+	env := startPortal(t)
+	home := t.TempDir()
+	bin := filepath.Join(home, "bin")
+	install := func(args string) (string, error) {
+		cmd := exec.Command("sh", "-c", "curl -fsSL '"+env.base+"/install.sh' | sh -s -- "+args)
+		cmd.Env = append(os.Environ(), "HOME="+home, "MUNNEL_INSTALL_DIR="+bin)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	conf := filepath.Join(home, ".munnel", "config")
+	tok := "m1.eyJpZCI6InRva18wMTIzIn0.c2ln"
+
+	out, err := install("--token '" + tok + "'")
+	if err != nil {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+	want := fakeClient("munnel-" + runtime.GOOS + "-" + runtime.GOARCH)
+	if got, err := os.ReadFile(filepath.Join(bin, "munnel")); err != nil || string(got) != want {
+		t.Fatalf("installed client = %q (%v), want the %s/%s build", got, err, runtime.GOOS, runtime.GOARCH)
+	}
+	if fi, _ := os.Stat(filepath.Join(bin, "munnel")); fi == nil || fi.Mode().Perm()&0o111 == 0 {
+		t.Fatal("installed client is not executable")
+	}
+	b, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"server=" + env.srv.ControlListener().Addr().String(), "tls=false", "token=" + tok} {
+		if !strings.Contains(string(b), line+"\n") {
+			t.Fatalf("config lacks %q:\n%s", line, b)
+		}
+	}
+	if fi, _ := os.Stat(conf); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("config mode %v, want 0600", fi.Mode().Perm())
+	}
+
+	// Without --token an existing config (and its token) is kept.
+	if out, err := install(""); err != nil || !strings.Contains(out, "kept") {
+		t.Fatalf("re-install without a token: %v\n%s", err, out)
+	}
+	if after, _ := os.ReadFile(conf); string(after) != string(b) {
+		t.Fatal("re-install without a token changed the config")
+	}
+	// Anything that is not token-shaped never reaches the config.
+	if out, err := install(`--token 'x
+server=evil.example:7002'`); err == nil {
+		t.Fatalf("a multi-line token was accepted:\n%s", out)
+	}
+	if after, _ := os.ReadFile(conf); string(after) != string(b) {
+		t.Fatal("a refused token changed the config")
 	}
 }

@@ -24,7 +24,7 @@ func testPortal(t *testing.T, base string) *Portal {
 		Key:            []byte("k"),
 		Mint:           func(token.MintOpts) (string, error) { return "", nil },
 		IsReserved:     func(string) bool { return false },
-		Tunnels:        func(string) []Tunnel { return nil },
+		Tunnels:        func() []Tunnel { return nil },
 		TunnelURL:      func(n string) string { return "https://" + n + ".t.example" },
 		ConnectAddr:    "t.example:7002",
 		Logger:         log.New(io.Discard, "", 0),
@@ -132,15 +132,17 @@ func TestExampleName(t *testing.T) {
 func TestNew_RefusesBadConfig(t *testing.T) {
 	ok := Config{BaseURL: "https://t.example", ClientID: "c", ClientSecret: "s", AllowedDomains: []string{"example.com"},
 		Mint: func(token.MintOpts) (string, error) { return "", nil }, IsReserved: func(string) bool { return false },
-		Tunnels: func(string) []Tunnel { return nil }, TunnelURL: func(string) string { return "" }, ConnectAddr: "t:7002"}
+		Tunnels: func() []Tunnel { return nil }, TunnelURL: func(string) string { return "" }, ConnectAddr: "t:7002"}
 	for name, edit := range map[string]func(*Config){
-		"path in base URL":   func(c *Config) { c.BaseURL = "https://t.example/portal" },
-		"no scheme":          func(c *Config) { c.BaseURL = "t.example" },
-		"no secret":          func(c *Config) { c.ClientSecret = "" },
-		"no domains":         func(c *Config) { c.AllowedDomains = []string{" "} },
-		"email as domain":    func(c *Config) { c.AllowedDomains = []string{"me@example.com"} },
-		"no connect address": func(c *Config) { c.ConnectAddr = "" },
-		"no mint function":   func(c *Config) { c.Mint = nil },
+		"path in base URL":         func(c *Config) { c.BaseURL = "https://t.example/portal" },
+		"no scheme":                func(c *Config) { c.BaseURL = "t.example" },
+		"no secret":                func(c *Config) { c.ClientSecret = "" },
+		"no domains":               func(c *Config) { c.AllowedDomains = []string{" "} },
+		"email as domain":          func(c *Config) { c.AllowedDomains = []string{"me@example.com"} },
+		"no connect address":       func(c *Config) { c.ConnectAddr = "" },
+		"no mint function":         func(c *Config) { c.Mint = nil },
+		"quote in connect address": func(c *Config) { c.ConnectAddr = "t'; rm -rf ~; ':7002" },
+		"quote in base URL":        func(c *Config) { c.BaseURL = "https://t'.example" },
 	} {
 		c := ok
 		edit(&c)
