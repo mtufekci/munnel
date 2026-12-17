@@ -46,6 +46,11 @@ type Claims struct {
 	// Prot mandates forward-auth on the tunnel this token opens. The holder
 	// cannot disable it. (Operator-set; the client may also opt in via --protect.)
 	Prot bool `json:"prot,omitempty"`
+	// Own is the account that minted the token through the sign-in portal
+	// (an email address), "" for operator- and enrollment-minted tokens. It
+	// grants nothing: the server copies it onto the tunnel so the portal can
+	// show a user their own live tunnels.
+	Own string `json:"own,omitempty"`
 }
 
 // Sentinel errors returned by Parse. Wrapping lets the Authenticator surface
@@ -69,6 +74,7 @@ type MintOpts struct {
 	Sub  string        // reserved subdomain; "" = any
 	TTL  time.Duration // lifetime; 0 = never expires
 	Prot bool          // mandate forward-auth on the tunnel
+	Own  string        // portal account that minted it; "" = none
 }
 
 // MintWith signs a token with the full option set.
@@ -80,7 +86,7 @@ func MintWith(key []byte, opts MintOpts) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("munnel token: generate id: %w", err)
 	}
-	c := Claims{Sub: opts.Sub, ID: id, Prot: opts.Prot}
+	c := Claims{Sub: opts.Sub, ID: id, Prot: opts.Prot, Own: opts.Own}
 	if opts.TTL > 0 {
 		c.Exp = time.Now().Add(opts.TTL).Unix()
 	}

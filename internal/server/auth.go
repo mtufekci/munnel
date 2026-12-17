@@ -206,6 +206,20 @@ func (a *Authenticator) ProtectedByToken(tok string) bool {
 	return false
 }
 
+// OwnerOf returns the portal account (the `own` claim) of a valid, unrevoked
+// signed token, or "" for any other token. It labels the tunnel; it never
+// grants access.
+func (a *Authenticator) OwnerOf(tok string) string {
+	if !a.isSigned(tok) {
+		return ""
+	}
+	c, err := token.Parse(a.signing, tok)
+	if err != nil || a.revoked[c.ID] {
+		return ""
+	}
+	return c.Own
+}
+
 // TokenID returns the ID of a valid, unrevoked signed token, or "" for any
 // other token (static, malformed, expired). It identifies the holder for
 // reserved names and for taking over its own stale session.

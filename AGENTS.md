@@ -75,6 +75,11 @@ internal/
     token.go      # signed, scoped tunnel tokens (HMAC-SHA256); Mint/Parse/IDOf
   forwardauth/
     forwardauth.go # zero-trust: session cookies, identity header injection, login flow
+  portal/
+    portal.go     # sign-in portal on the apex (/app, /login, /auth/callback, /logout): mint own tokens
+    google.go     # Google OAuth code flow (state, nonce, PKCE) + ID-token checks (hd + email domain)
+    cookies.go    # purpose-bound HMAC cookies; __Host- prefix over https
+    pages.go      # html/template pages (dashboard, token-once, messages)
 integration/
   shutdown_test.go # regression tests: real in-process server+client, ctx shutdown
   websocket_test.go # WebSocket tunnel end-to-end (hijack → raw pipe)
@@ -86,6 +91,7 @@ integration/
   inspector_test.go # inspector Host/Origin allowlist + token
   ask_test.go      # on-demand TLS check: apex + live tunnels only, refused after disconnect
   extra_domains_test.go # same tunnel on an extra domain; extra apex/www refused; suffix overlap
+  portal_test.go   # sign-in portal against a fake Google: refused accounts, state/Origin/CSRF, mint → tunnel
 docs/
   OPERATIONS.md   # operator runbook: deploy, SSM access, logs, token rotation, hardening, teardown
 deploy/
@@ -184,6 +190,29 @@ install-dev.sh    # dev: build client, write ~/.munnel/config (token via --token
   `integration/forwardauth_test.go` (end-to-end; verified to fail when the FA
   block in `proxy.go` is removed).
 
+- **Sign-in portal** (`internal/portal`, on when `--google-client-id` /
+  `MUNNEL_GOOGLE_CLIENT_ID` is set; needs a signing key): served by
+  `ServeHTTP` on the apex host only, for the paths `Portal.Handles` claims
+  (`www.` redirects to the apex); a tunnel subdomain proxies `/app` like any
+  path. It stores nothing: it mints ordinary signed tokens (any free name or
+  one chosen name, 7/30/90 days, never an operator-reserved name or `www`)
+  whose `own` claim names the account; the handshake copies it onto
+  `Client.Owner` and `Registry.OwnedBy` lists a user's live tunnels. `own`
+  grants nothing. Every tunnel subdomain is same-site with the apex and runs
+  arbitrary code, so: cookies are `__Host-` over https (no Domain, so a
+  subdomain can neither read nor plant them), SameSite is not relied on,
+  every POST needs `Origin` = the portal origin **and** the session's CSRF
+  token, and the redirect URI comes from config, never `Host`. Sign-in
+  admits only `email_verified` + email domain allowed + `hd` allowed: drop
+  the `hd` check and a consumer Google account on a company address gets in.
+  The ID token is not signature-checked because it comes straight from
+  Google's token endpoint over TLS with the client secret; never verify one
+  that came through the browser this way. Cookie HMACs are purpose-bound
+  (`munnel-portal-session` vs `-oauth`) and use their own key
+  (`MUNNEL_PORTAL_KEY`, random per start if unset). The scratch image ships
+  CA roots for the token call. Tests: `integration/portal_test.go` (every
+  guard verified to fail its test when removed), `internal/portal/portal_test.go`.
+
 - **Handshake framing** (`proto.ReadMessage`/`WriteMessage`): hello and ack
   are single JSON lines, and the same `bufio.Reader` is then handed to the mux.
   Never parse them with `json.Decoder`: it may read past the newline or stop
@@ -243,6 +272,7 @@ install-dev.sh    # dev: build client, write ~/.munnel/config (token via --token
 | Add a cloud provider | new `deploy/<provider>/deploy.sh` sourcing `deploy/lib.sh` + an IaC file | dry-run the provision, then a real deploy |
 | Change the CI deploy | `.github/workflows/deploy-server.yml` (manual `workflow_dispatch`) | trigger it from the Actions tab after pushing |
 | Rotate the dev token | on the VM: `docs/OPERATIONS.md` § token rotation | client reconnects with the new token |
+| Change the sign-in portal | `internal/portal/*.go` (+ `cmd/server/main.go` `newPortal` for flags) | `integration/portal_test.go` + `internal/portal/portal_test.go` |
 | Add an inspection feature | `internal/inspection/server.go` (every route goes through `guard`) | `integration/inspector_test.go` + `integration/e2e_test.go` |
 
 ## Things that look wrong but aren't

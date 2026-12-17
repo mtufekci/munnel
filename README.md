@@ -220,6 +220,29 @@ password is a gate, not a per-dev secret: its only power is minting tunnel
 tokens on your domain, and rotating it stops any new issuance. requires
 `MUNNEL_SIGNING_KEY` to be set.
 
+#### sign-in portal (google workspace)
+
+instead of sharing an enrollment password, let your team sign in with
+google and mint their own tokens at `https://<domain>/app`. only google
+workspace accounts of the domains you list get in (the id token's verified
+email *and* its `hd` claim must match):
+
+```bash
+# operator: a google oauth "web application" client with the redirect uri
+#   https://tunnels.example.com/auth/callback
+MUNNEL_GOOGLE_CLIENT_ID=<id>.apps.googleusercontent.com
+MUNNEL_GOOGLE_CLIENT_SECRET=<secret>
+MUNNEL_PORTAL_DOMAINS=example.com
+MUNNEL_PORTAL_KEY=$(openssl rand -hex 32)   # optional: keeps sessions across restarts
+# (plus MUNNEL_SIGNING_KEY: the portal mints signed tokens)
+```
+
+a signed-in dev picks a name (or none, for any free name) and a lifetime
+(7, 30 or 90 days), gets the token once with the exact `~/.munnel/config`
+lines, and sees their live tunnels. the portal stores nothing: names are
+first come, first served, like `munnel token`, and each token carries the
+account in its `own` claim. operator-reserved names are never minted.
+
 #### forward-auth (zero-trust) tunnels
 
 a protected tunnel requires a viewer to log in before any request reaches your
@@ -405,6 +428,10 @@ expires.
 | `--auth-stub` | `false` | enable the stub forward-auth provider (dev/test only — trusts any user; **not for production**) |
 | `--session-key-file` | `""` | HMAC key for forward-auth session cookies (or `$MUNNEL_SESSION_KEY`; ephemeral if unset with `--auth-stub`) |
 | `--enroll-password` | `""` | password gating self-service token issuance via `POST /__munnel/token` (or `$MUNNEL_ENROLL_PASSWORD`; requires signing key) |
+| `--google-client-id` | `""` | Google OAuth client ID; turns on the sign-in portal at `<scheme>://<domain>/app` (or `$MUNNEL_GOOGLE_CLIENT_ID`; requires signing key) |
+| `--google-client-secret-file` | `""` | file with the Google OAuth client secret (or `$MUNNEL_GOOGLE_CLIENT_SECRET`) |
+| `--portal-domains` | `""` | comma-separated domains whose Google Workspace accounts may sign in (or `$MUNNEL_PORTAL_DOMAINS`) |
+| `--portal-key-file` | `""` | HMAC key for portal cookies (or `$MUNNEL_PORTAL_KEY`; random per start if unset) |
 | `--public-scheme` | `http` | URL scheme (use `https` behind Caddy/Cloudflare) |
 | `--public-port` | `""` | port in generated URLs (defaults to the proxy port; set `443` behind a TLS proxy so clients see clean `https://sub.domain` URLs) |
 | `--max-body-mb` | `32` | max request body in megabytes |

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -64,6 +65,11 @@ type Config struct {
 	EnrollPassword string               // gates self-service token issuance (POST /__munnel/token); "" = disabled
 	Logger         *log.Logger
 
+	// Portal is the sign-in portal (package portal), served on the apex
+	// domain only for the paths it Handles; nil = off. It is untouched on
+	// tunnel subdomains, which proxy every path to the tunnel.
+	Portal PortalHandler
+
 	// ResponseHeaderTimeout: a tunnel client that relays no response headers
 	// within this long gets the request answered 504 (default 60s).
 	ResponseHeaderTimeout time.Duration
@@ -71,6 +77,14 @@ type Config struct {
 	// 45s, see mux.Session). Tests shorten them.
 	MuxPingInterval time.Duration
 	MuxIdleTimeout  time.Duration
+}
+
+// PortalHandler is the web portal the server serves on the apex domain.
+type PortalHandler interface {
+	http.Handler
+	// Handles reports whether path belongs to the portal; every other apex
+	// path keeps going to the landing page.
+	Handles(path string) bool
 }
 
 // Server is the munnel tunnel server: control listener + public proxy.
@@ -364,6 +378,7 @@ func (s *Server) handleControlConn(conn net.Conn, overTLS bool) error {
 		return s.reject(conn, "could not allocate a subdomain")
 	}
 	client.Protected = protected
+	client.Owner = s.cfg.Auth.OwnerOf(hello.Token)
 	// Unblocks proxy requests waiting on this client; on the error path the
 	// session is closed, so they fail fast instead of waiting out a timeout.
 	defer client.markReady()
@@ -405,27 +420,42 @@ func (s *Server) rejectCode(conn net.Conn, msg, code string) error {
 	return fmt.Errorf("rejected: %s", msg)
 }
 
+// PublicURL is the URL clients and browsers use for tunnel sub, or for the
+// apex when sub is "".
+func (s *Server) PublicURL(sub string) string { return s.publicURL(sub) }
+
 func (s *Server) publicURL(sub string) string {
 	host := sub + "." + s.cfg.Domain
 	if sub == "" {
 		host = s.cfg.Domain
 	}
-	// Port shown in generated URLs: prefer an explicit public port (e.g. "443"
-	// when behind a TLS proxy), otherwise derive from the proxy listener.
-	port := s.cfg.PublicPort
+	// The bound address, once there is one, so a ":0" listener reports the
+	// port it actually got.
+	proxy := s.cfg.ProxyAddr
+	if s.proxyLn != nil {
+		proxy = s.proxyLn.Addr().String()
+	}
+	return PublicURLFor(s.cfg.PublicScheme, host, s.cfg.PublicPort, proxy)
+}
+
+// PublicURLFor builds scheme://host[:port] the way the server reports URLs:
+// the port is publicPort (e.g. "443" behind a TLS proxy), else the port of
+// proxyAddr, and is left out when it is the scheme's default.
+func PublicURLFor(scheme, host, publicPort, proxyAddr string) string {
+	port := publicPort
 	if port == "" {
-		_, p, err := net.SplitHostPort(s.cfg.ProxyAddr)
+		_, p, err := net.SplitHostPort(proxyAddr)
 		if err == nil {
 			port = p
 		}
 	}
 	switch {
-	case s.cfg.PublicScheme == "http" && port != "80" && port != "":
+	case scheme == "http" && port != "80" && port != "":
 		host += ":" + port
-	case s.cfg.PublicScheme == "https" && port != "443" && port != "":
+	case scheme == "https" && port != "443" && port != "":
 		host += ":" + port
 	}
-	return s.cfg.PublicScheme + "://" + host
+	return scheme + "://" + host
 }
 
 // randomSubdomain returns a short DNS-safe name, e.g. "f3k9xq".

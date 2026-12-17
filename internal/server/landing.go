@@ -14,10 +14,11 @@ type landingData struct {
 	Scheme      string
 	ControlHost string
 	HostDisplay string
+	Portal      bool // the sign-in portal is on: link to /app
 }
 
 // landingHTML renders the landing page for the bare domain.
-func landingHTML(domain, controlAddr, scheme string) string {
+func landingHTML(domain, controlAddr, scheme string, portal bool) string {
 	// Control address shown to users: swap wildcard listeners for the domain.
 	ch := controlAddr
 	if strings.HasPrefix(ch, ":") {
@@ -30,6 +31,7 @@ func landingHTML(domain, controlAddr, scheme string) string {
 		Domain:      domain,
 		ControlAddr: ch,
 		Scheme:      scheme,
+		Portal:      portal,
 	})
 	return b.String()
 }
@@ -61,6 +63,8 @@ h1{font-size:2.4rem;margin:0;letter-spacing:-.03em}
 .card{border:1px solid #2a2320;border-radius:.75rem;padding:1.25rem;background:#121010}
 .card h3{margin:0 0 .4rem;font-size:.95rem;color:#f3ede6}
 .card p{margin:0;font-size:.82rem;color:#a09a92;line-height:1.6}
+.signin{display:inline-block;margin-top:2rem;padding:.6rem 1.1rem;border-radius:.5rem;background:#c8b6ff;color:#0e0c0d;font-weight:600}
+.signin:hover{text-decoration:none;background:#d9cbff}
 footer{margin-top:3.5rem;color:#57504a;font-size:.78rem}
 code{background:#1c1917;padding:.12rem .4rem;border-radius:.3rem;font-size:.85em}
 </style>
@@ -68,6 +72,7 @@ code{background:#1c1917;padding:.12rem .4rem;border-radius:.3rem;font-size:.85em
 <body>
 <div class="wrap">
 <header><h1>munnel</h1><span class="tag">your localhost, on the public internet</span></header>
+{{if .Portal}}<a class="signin" href="/app">sign in to get your tunnel token →</a>{{end}}
 
 <div class="term">
 <div><span class="p">$</span> <span class="c">munnel 3000</span></div>

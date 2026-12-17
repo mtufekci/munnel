@@ -64,6 +64,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/__munnel/token" && r.Method == http.MethodPost:
 		s.handleTokenIssue(w, r)
 		return
+	case s.cfg.Portal != nil && s.cfg.Portal.Handles(r.URL.Path) &&
+		(host == s.cfg.Domain || host == "www."+s.cfg.Domain):
+		// The portal answers on the apex only: its cookies are host-only
+		// there, and the redirect URI and Origin check name the apex.
+		if host != s.cfg.Domain {
+			http.Redirect(w, r, s.publicURL("")+r.URL.RequestURI(), http.StatusFound)
+			return
+		}
+		s.cfg.Portal.ServeHTTP(w, r)
+		return
 	case host == "" || host == s.cfg.Domain || host == "www."+s.cfg.Domain ||
 		(host != "" && net.ParseIP(host) != nil) || isAddrHost(host, s.cfg.ProxyAddr):
 		s.serveLanding(w, r)
@@ -439,7 +449,7 @@ func (s *Server) serveLanding(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	io.WriteString(w, landingHTML(s.cfg.Domain, s.cfg.ControlAddr, s.cfg.PublicScheme))
+	io.WriteString(w, landingHTML(s.cfg.Domain, s.cfg.ControlAddr, s.cfg.PublicScheme, s.cfg.Portal != nil))
 }
 
 // errorPage renders a small dark error document.
