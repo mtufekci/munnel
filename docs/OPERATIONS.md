@@ -206,13 +206,85 @@ provider is the production path (implement `forwardauth.Provider`). The
 session-cookie HMAC key is `MUNNEL_SESSION_KEY` in `.env` (unused while no
 provider is on; ephemeral if unset, so sessions don't survive a restart).
 
+### Sign-in portal (Google, self-service tokens)
+
+`https://tunnels.momentumpay.xyz/app` lets anyone with a `momentouspay.com`
+Google Workspace account sign in and mint their own signed token, scoped to
+one name or to any free name, valid 7, 30 or 90 days. The portal shows the
+token once, with the `~/.munnel/config` lines and the `munnel` command, and
+lists the live tunnels opened with that account's tokens. Names are first
+come, first served: the portal stores nothing and nobody owns a name. A
+token carries the account in its `own` claim, so the server log and the
+dashboard can tell whose tunnel it is. Operator-reserved names are never
+minted.
+
+It runs inside `munnel-server` (no new container, port or DNS record). Caddy's
+apex block already proxies `/app`, `/login`, `/auth/callback` and `/logout`.
+It turns on when `MUNNEL_GOOGLE_CLIENT_ID` is set, and it needs
+`MUNNEL_SIGNING_KEY`, which the secret already has.
+
+**One-time setup:**
+
+1. In Google Cloud, create a new project for munnel under the
+   `momentouspay.com` organization. Do not reuse another app's project, such
+   as hop's: the consent screen (app name, user type, test users) belongs to
+   the project, so users would see the other app's name, an External/Testing
+   screen would let only its test users in, and changing it would change who
+   can use that app. In the new project, configure the OAuth consent screen
+   with user type **Internal** and app name "munnel". Then create an OAuth
+   client ID: *Credentials → Create credentials → OAuth client ID → Web
+   application*, with the authorized redirect URI
+   `https://tunnels.momentumpay.xyz/auth/callback` (add `momentumpay.xyz` as
+   an authorized domain if Google asks). The portal asks only for
+   `openid email profile`.
+2. Add to the secret (§4, "Changing a key in the secret"):
+
+   ```
+   MUNNEL_GOOGLE_CLIENT_ID=<client id>.apps.googleusercontent.com
+   MUNNEL_GOOGLE_CLIENT_SECRET=<client secret>
+   MUNNEL_PORTAL_DOMAINS=momentouspay.com
+   MUNNEL_PORTAL_KEY=<openssl rand -hex 32>
+   ```
+
+   `MUNNEL_PORTAL_KEY` signs the portal's session cookies. Without it a
+   random key is made at each start, and a deploy signs everyone out.
+3. Run **Deploy server** (§6). The server log then says
+   `portal: sign-in at https://tunnels.momentumpay.xyz/app for momentouspay.com; Google redirect URI …`.
+
+Who gets in: the ID token must carry a verified email at an allowed domain
+**and** `hd` (the Workspace domain) equal to an allowed domain. The `hd`
+check is what keeps out a consumer Google account registered on a company
+address, which anyone, an ex-employee included, can create. The Internal
+consent screen is a second layer, not the check.
+
+Sign-ins and mints are logged (`docker compose logs munnel-server | grep portal:`):
+`portal: signed in <email>` and `portal: token minted id=<tok_…> own=<email> sub=<name> ttl=<d>`.
+Tokens are never logged. The logs stay in Docker (§9) and are gone once a
+deploy recreates the container, so they are no lasting record of who holds
+which token.
+
+**Offboarding:** a removed Workspace account can no longer sign in, but the
+tokens it minted keep working until they expire (90 days at most). To cut
+them off sooner:
+- **Every signed token at once:** rotate `MUNNEL_SIGNING_KEY` in the secret
+  and deploy. This also kills operator-minted and enrollment tokens, so
+  everyone mints a new one (the portal makes that a click).
+- **One token:** revoke its id (from the log line above, while the log still
+  has it). munnel-server takes a `--revoked-file`, but `docker-compose.yml`
+  passes none yet, and a hand-made file on the host does not survive a deploy
+  (see "Files on the host do not survive a deploy" above). Wiring it from a
+  key in the secret is the open step.
+
 ---
 
 ## 5. Connecting a dev tunnel
 
 ### One-time setup (per dev machine)
 
-Devs clone this repo and run the installer with the shared token (§4):
+With the sign-in portal on (§4), a dev signs in at
+`https://tunnels.momentumpay.xyz/app`, creates a token, and runs the
+installer with it (the page shows the exact lines). Otherwise, devs clone
+this repo and run the installer with the shared token (§4):
 
 ```bash
 git clone <repo> && cd munnel

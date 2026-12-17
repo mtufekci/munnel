@@ -15,6 +15,10 @@
 #                                #   separated by ';' (claimable only by those tokens, over TLS)
 #   MUNNEL_EXTRA_DOMAINS=a.org   # optional: further base domains, comma-separated; tunnel
 #                                #   <sub> is also served at <sub>.a.org (not the apex or www.)
+#   MUNNEL_GOOGLE_CLIENT_ID=<id> # optional: the sign-in portal at https://<domain>/app, where
+#   MUNNEL_GOOGLE_CLIENT_SECRET= #   Google Workspace users of MUNNEL_PORTAL_DOMAINS mint their
+#   MUNNEL_PORTAL_DOMAINS=a.com  #   own tokens (needs MUNNEL_SIGNING_KEY; see docs/OPERATIONS.md)
+#   MUNNEL_PORTAL_KEY=<hex>      # optional: portal cookie key (else sessions end at restart)
 #
 # DNS: point an A record for both the apex and the wildcard at your host:
 #   tunnels.example.com     A  <host-ip>
@@ -41,6 +45,12 @@ services:
       - MUNNEL_ENROLL_PASSWORD=${MUNNEL_ENROLL_PASSWORD:-}
       - MUNNEL_RESERVED=${MUNNEL_RESERVED:-}
       - MUNNEL_EXTRA_DOMAINS=${MUNNEL_EXTRA_DOMAINS:-}
+      # Sign-in portal: on when MUNNEL_GOOGLE_CLIENT_ID is set (read from env,
+      # so the secret never shows up in the container's command line).
+      - MUNNEL_GOOGLE_CLIENT_ID=${MUNNEL_GOOGLE_CLIENT_ID:-}
+      - MUNNEL_GOOGLE_CLIENT_SECRET=${MUNNEL_GOOGLE_CLIENT_SECRET:-}
+      - MUNNEL_PORTAL_DOMAINS=${MUNNEL_PORTAL_DOMAINS:-}
+      - MUNNEL_PORTAL_KEY=${MUNNEL_PORTAL_KEY:-}
     volumes:
       # Caddy's storage, read-only: the TLS control port can reuse the
       # Let's Encrypt certificate Caddy keeps renewed for the apex domain

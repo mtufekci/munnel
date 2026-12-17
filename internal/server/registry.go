@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ type Client struct {
 	ConnectedAt time.Time
 	Protected   bool   // forward-auth required to view this tunnel
 	TokenID     string // signed-token ID that opened it; "" for static/open
+	Owner       string // portal account of that token (its own claim); "" if none
 
 	// ready is closed once the handshake ack has been written. The client
 	// is registered before the ack (so a taken name can still be refused in
@@ -122,6 +124,31 @@ func (r *Registry) Get(sub string) *Client {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.clients[sub]
+}
+
+// OwnedBy lists the live tunnels opened with tokens of a portal account,
+// sorted by name. Only clients past the handshake are listed: Owner and
+// Protected are set after Register, and the closed ready channel is what
+// makes them safe to read here.
+func (r *Registry) OwnedBy(owner string) []*Client {
+	if owner == "" {
+		return nil
+	}
+	r.mu.RLock()
+	var out []*Client
+	for _, c := range r.clients {
+		select {
+		case <-c.ready:
+		default:
+			continue
+		}
+		if c.Owner == owner {
+			out = append(out, c)
+		}
+	}
+	r.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Subdomain < out[j].Subdomain })
+	return out
 }
 
 // Count reports how many tunnels are live.

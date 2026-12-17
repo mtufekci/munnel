@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mtufekci/munnel/internal/forwardauth"
+	"github.com/mtufekci/munnel/internal/portal"
 	"github.com/mtufekci/munnel/internal/server"
 	"github.com/mtufekci/munnel/internal/token"
 )
@@ -52,6 +54,10 @@ func run() int {
 	authStub := fs.Bool("auth-stub", false, "enable the stub forward-auth provider (dev/test only — trusts any user; do NOT use in production)")
 	sessionKeyFile := fs.String("session-key-file", "", "file with the HMAC key for forward-auth session cookies (or $MUNNEL_SESSION_KEY; ephemeral if unset with --auth-stub)")
 	enrollPassword := fs.String("enroll-password", "", "password gating self-service token issuance via POST /__munnel/token (or $MUNNEL_ENROLL_PASSWORD)")
+	googleClientID := fs.String("google-client-id", "", "Google OAuth client ID: turns on the sign-in portal at <scheme>://<domain>/app (or $MUNNEL_GOOGLE_CLIENT_ID); needs a signing key, --portal-domains and the client secret")
+	googleSecretFile := fs.String("google-client-secret-file", "", "file with the Google OAuth client secret (or $MUNNEL_GOOGLE_CLIENT_SECRET)")
+	portalDomains := fs.String("portal-domains", "", "comma-separated domains whose Google Workspace accounts may sign in to the portal, e.g. example.com (or $MUNNEL_PORTAL_DOMAINS)")
+	portalKeyFile := fs.String("portal-key-file", "", "file with the HMAC key for portal cookies (or $MUNNEL_PORTAL_KEY; random per start if unset, which signs everyone out on restart)")
 	scheme := fs.String("public-scheme", "http", "scheme in generated URLs (use \"https\" behind a TLS proxy like Caddy)")
 	publicPort := fs.String("public-port", "", "port in generated URLs (defaults to the proxy port; set \"443\" behind a TLS proxy)")
 	maxBodyMB := fs.Int("max-body-mb", 32, "max request body in megabytes")
@@ -145,7 +151,38 @@ flags:
 		extras = os.Getenv("MUNNEL_EXTRA_DOMAINS")
 	}
 
-	srv, err := server.New(server.Config{
+	// Sign-in portal: on when a Google client ID is configured. Its tunnel
+	// list reads the server's registry, so it reaches srv through a closure
+	// that runs only once requests arrive, after srv is set below.
+	var srv *server.Server
+	var portalHandler server.PortalHandler
+	clientID := firstNonEmpty(*googleClientID, os.Getenv("MUNNEL_GOOGLE_CLIENT_ID"))
+	if clientID != "" {
+		p, err := newPortal(portalOptions{
+			clientID:       clientID,
+			secretFile:     *googleSecretFile,
+			domains:        firstNonEmpty(*portalDomains, os.Getenv("MUNNEL_PORTAL_DOMAINS")),
+			keyFile:        *portalKeyFile,
+			auth:           auth,
+			scheme:         *scheme,
+			domain:         *domain,
+			publicPort:     *publicPort,
+			proxyAddr:      *proxyAddr,
+			controlAddr:    *controlAddr,
+			controlTLSAddr: *controlTLSAddr,
+			controlTLS:     controlTLS != nil,
+			server:         func() *server.Server { return srv },
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "munnel-server: %v\n", err)
+			return 2
+		}
+		portalHandler = p // assigned only when non-nil: a nil *Portal in the interface would read as "on"
+		fmt.Fprintf(os.Stderr, "portal: sign-in at %s/app for %s; Google redirect URI %s\n",
+			server.PublicURLFor(*scheme, *domain, *publicPort, *proxyAddr), firstNonEmpty(*portalDomains, os.Getenv("MUNNEL_PORTAL_DOMAINS")), p.RedirectURI())
+	}
+
+	srv, err = server.New(server.Config{
 		Domain:         *domain,
 		ExtraDomains:   server.SplitDomainList(extras),
 		ControlAddr:    *controlAddr,
@@ -159,6 +196,7 @@ flags:
 		Auth:           auth,
 		FA:             fa,
 		EnrollPassword: enrollPW,
+		Portal:         portalHandler,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "munnel-server: %v\n", err)
@@ -173,6 +211,101 @@ flags:
 		return 1
 	}
 	return 0
+}
+
+// portalOptions are the server settings the sign-in portal is built from.
+type portalOptions struct {
+	clientID, secretFile, domains, keyFile string
+	auth                                   *server.Authenticator
+	scheme, domain, publicPort, proxyAddr  string
+	controlAddr, controlTLSAddr            string
+	controlTLS                             bool
+	server                                 func() *server.Server // set once the server exists
+}
+
+// newPortal builds the sign-in portal from the server's settings.
+func newPortal(o portalOptions) (*portal.Portal, error) {
+	if !o.auth.SignedEnabled() {
+		return nil, errors.New("the sign-in portal mints signed tokens: set a signing key (--signing-key-file or $MUNNEL_SIGNING_KEY)")
+	}
+	secret, err := readSecret(o.secretFile, "MUNNEL_GOOGLE_CLIENT_SECRET", "Google client secret")
+	if err != nil {
+		return nil, err
+	}
+	if secret == "" {
+		return nil, errors.New("the sign-in portal needs the Google client secret: --google-client-secret-file or $MUNNEL_GOOGLE_CLIENT_SECRET")
+	}
+	if o.domains == "" {
+		return nil, errors.New("the sign-in portal needs --portal-domains (or $MUNNEL_PORTAL_DOMAINS), e.g. example.com")
+	}
+	key, err := readSecret(o.keyFile, "MUNNEL_PORTAL_KEY", "portal key")
+	if err != nil {
+		return nil, err
+	}
+	if key == "" {
+		fmt.Fprintln(os.Stderr, "warning: no --portal-key-file or $MUNNEL_PORTAL_KEY; portal sessions end at every restart")
+	}
+	if o.scheme != "https" && o.domain != "localhost" {
+		fmt.Fprintln(os.Stderr, "warning: the portal runs over http; Google accepts http redirect URIs only for localhost")
+	}
+
+	// The control address users dial: the TLS port when it runs (clients
+	// then need --tls), else the plaintext one.
+	connectTLS := o.controlTLS && o.controlTLSAddr != ""
+	listen := o.controlAddr
+	if connectTLS {
+		listen = o.controlTLSAddr
+	}
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return nil, fmt.Errorf("control address %q: %w", listen, err)
+	}
+	return portal.New(portal.Config{
+		BaseURL:        server.PublicURLFor(o.scheme, o.domain, o.publicPort, o.proxyAddr),
+		ClientID:       o.clientID,
+		ClientSecret:   secret,
+		AllowedDomains: server.SplitDomainList(o.domains),
+		Key:            []byte(key),
+		Mint:           o.auth.Mint,
+		IsReserved:     o.auth.IsReserved,
+		TunnelURL:      func(name string) string { return o.server().PublicURL(name) },
+		Tunnels: func(owner string) []portal.Tunnel {
+			srv := o.server()
+			var out []portal.Tunnel
+			for _, c := range srv.Registry().OwnedBy(owner) {
+				out = append(out, portal.Tunnel{Name: c.Subdomain, URL: srv.PublicURL(c.Subdomain), Since: c.ConnectedAt, From: c.RemoteAddr})
+			}
+			return out
+		},
+		ConnectAddr: net.JoinHostPort(o.domain, port),
+		ConnectTLS:  connectTLS,
+	})
+}
+
+// readSecret reads a secret from a file, else from the environment variable
+// env. "" (no error) when neither is set.
+func readSecret(path, env, what string) (string, error) {
+	if path != "" {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("%s file: %w", what, err)
+		}
+		v := strings.TrimSpace(string(b))
+		if v == "" {
+			return "", fmt.Errorf("%s file is empty", what)
+		}
+		return v, nil
+	}
+	return strings.TrimSpace(os.Getenv(env)), nil
+}
+
+func firstNonEmpty(vs ...string) string {
+	for _, v := range vs {
+		if v = strings.TrimSpace(v); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // loadSigningKey resolves the HMAC key from --signing-key-file or
