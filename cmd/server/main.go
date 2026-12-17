@@ -57,6 +57,7 @@ func run() int {
 	googleClientID := fs.String("google-client-id", "", "Google OAuth client ID: turns on the sign-in portal at <scheme>://<domain>/app (or $MUNNEL_GOOGLE_CLIENT_ID); needs a signing key, --portal-domains and the client secret")
 	googleSecretFile := fs.String("google-client-secret-file", "", "file with the Google OAuth client secret (or $MUNNEL_GOOGLE_CLIENT_SECRET)")
 	portalDomains := fs.String("portal-domains", "", "comma-separated domains whose Google Workspace accounts may sign in to the portal, e.g. example.com (or $MUNNEL_PORTAL_DOMAINS)")
+	downloadsDir := fs.String("downloads-dir", "", "directory of prebuilt clients (munnel-<os>-<arch>[.exe]) the portal serves at /download/ and installs with /install.sh; the Docker image has them in /downloads")
 	portalKeyFile := fs.String("portal-key-file", "", "file with the HMAC key for portal cookies (or $MUNNEL_PORTAL_KEY; random per start if unset, which signs everyone out on restart)")
 	scheme := fs.String("public-scheme", "http", "scheme in generated URLs (use \"https\" behind a TLS proxy like Caddy)")
 	publicPort := fs.String("public-port", "", "port in generated URLs (defaults to the proxy port; set \"443\" behind a TLS proxy)")
@@ -171,6 +172,7 @@ flags:
 			controlAddr:    *controlAddr,
 			controlTLSAddr: *controlTLSAddr,
 			controlTLS:     controlTLS != nil,
+			downloadsDir:   *downloadsDir,
 			server:         func() *server.Server { return srv },
 		})
 		if err != nil {
@@ -220,6 +222,7 @@ type portalOptions struct {
 	scheme, domain, publicPort, proxyAddr  string
 	controlAddr, controlTLSAddr            string
 	controlTLS                             bool
+	downloadsDir                           string
 	server                                 func() *server.Server // set once the server exists
 }
 
@@ -245,6 +248,11 @@ func newPortal(o portalOptions) (*portal.Portal, error) {
 	if key == "" {
 		fmt.Fprintln(os.Stderr, "warning: no --portal-key-file or $MUNNEL_PORTAL_KEY; portal sessions end at every restart")
 	}
+	if o.downloadsDir != "" {
+		if fi, err := os.Stat(o.downloadsDir); err != nil || !fi.IsDir() {
+			fmt.Fprintf(os.Stderr, "warning: --downloads-dir %s is not a directory; the portal offers no client downloads\n", o.downloadsDir)
+		}
+	}
 	if o.scheme != "https" && o.domain != "localhost" {
 		fmt.Fprintln(os.Stderr, "warning: the portal runs over http; Google accepts http redirect URIs only for localhost")
 	}
@@ -269,16 +277,10 @@ func newPortal(o portalOptions) (*portal.Portal, error) {
 		Mint:           o.auth.Mint,
 		IsReserved:     o.auth.IsReserved,
 		TunnelURL:      func(name string) string { return o.server().PublicURL(name) },
-		Tunnels: func(owner string) []portal.Tunnel {
-			srv := o.server()
-			var out []portal.Tunnel
-			for _, c := range srv.Registry().OwnedBy(owner) {
-				out = append(out, portal.Tunnel{Name: c.Subdomain, URL: srv.PublicURL(c.Subdomain), Since: c.ConnectedAt, From: c.RemoteAddr})
-			}
-			return out
-		},
-		ConnectAddr: net.JoinHostPort(o.domain, port),
-		ConnectTLS:  connectTLS,
+		Tunnels:        func() []portal.Tunnel { return o.server().Tunnels() },
+		ConnectAddr:    net.JoinHostPort(o.domain, port),
+		ConnectTLS:     connectTLS,
+		DownloadsDir:   o.downloadsDir,
 	})
 }
 

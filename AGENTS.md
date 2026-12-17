@@ -80,6 +80,7 @@ internal/
     google.go     # Google OAuth code flow (state, nonce, PKCE) + ID-token checks (hd + email domain)
     cookies.go    # purpose-bound HMAC cookies; __Host- prefix over https
     pages.go      # html/template pages (dashboard, token-once, messages)
+    downloads.go  # /download/<client> (allowlisted names) + /install.sh (POSIX sh installer)
 integration/
   shutdown_test.go # regression tests: real in-process server+client, ctx shutdown
   websocket_test.go # WebSocket tunnel end-to-end (hijack → raw pipe)
@@ -197,8 +198,13 @@ install-dev.sh    # dev: build client, write ~/.munnel/config (token via --token
   path. It stores nothing: it mints ordinary signed tokens (any free name or
   one chosen name, 7/30/90 days, never an operator-reserved name or `www`)
   whose `own` claim names the account; the handshake copies it onto
-  `Client.Owner` and `Registry.OwnedBy` lists a user's live tunnels. `own`
-  grants nothing. Every tunnel subdomain is same-site with the apex and runs
+  `Client.Owner`, and `Server.Tunnels` (from `Registry.List`, handshake-done
+  clients only) feeds the dashboard: your own tunnels with client address,
+  everyone's with owner and without it. `own` grants nothing. `/install.sh`
+  and `/download/<name>` are public and serve only the allowlisted client
+  names from `--downloads-dir` (the image builds them into `/downloads`);
+  the installer is a `text/template` whose values come from config checked
+  in `New` (no quotes), and it refuses a token that is not token-shaped. Every tunnel subdomain is same-site with the apex and runs
   arbitrary code, so: cookies are `__Host-` over https (no Domain, so a
   subdomain can neither read nor plant them), SameSite is not relied on,
   every POST needs `Origin` = the portal origin **and** the session's CSRF

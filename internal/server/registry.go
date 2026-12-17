@@ -126,24 +126,17 @@ func (r *Registry) Get(sub string) *Client {
 	return r.clients[sub]
 }
 
-// OwnedBy lists the live tunnels opened with tokens of a portal account,
-// sorted by name. Only clients past the handshake are listed: Owner and
-// Protected are set after Register, and the closed ready channel is what
-// makes them safe to read here.
-func (r *Registry) OwnedBy(owner string) []*Client {
-	if owner == "" {
-		return nil
-	}
+// List returns the live tunnels, sorted by name. Only clients past the
+// handshake are listed: Owner and Protected are set after Register, and the
+// closed ready channel is what makes them safe to read here.
+func (r *Registry) List() []*Client {
 	r.mu.RLock()
-	var out []*Client
+	out := make([]*Client, 0, len(r.clients))
 	for _, c := range r.clients {
 		select {
 		case <-c.ready:
-		default:
-			continue
-		}
-		if c.Owner == owner {
 			out = append(out, c)
+		default:
 		}
 	}
 	r.mu.RUnlock()

@@ -238,8 +238,10 @@ MUNNEL_PORTAL_KEY=$(openssl rand -hex 32)   # optional: keeps sessions across re
 ```
 
 a signed-in dev picks a name (or none, for any free name) and a lifetime
-(7, 30 or 90 days), gets the token once with the exact `~/.munnel/config`
-lines, and sees their live tunnels. the portal stores nothing: names are
+(7, 30 or 90 days), gets the token once with a one-line installer
+(`curl -fsSL https://<domain>/install.sh | sh -s -- --token '…'`, which
+fetches a prebuilt client from `--downloads-dir` and writes
+`~/.munnel/config`), and sees every live tunnel on the server. the portal stores nothing: names are
 first come, first served, like `munnel token`, and each token carries the
 account in its `own` claim. operator-reserved names are never minted.
 
@@ -431,6 +433,7 @@ expires.
 | `--google-client-id` | `""` | Google OAuth client ID; turns on the sign-in portal at `<scheme>://<domain>/app` (or `$MUNNEL_GOOGLE_CLIENT_ID`; requires signing key) |
 | `--google-client-secret-file` | `""` | file with the Google OAuth client secret (or `$MUNNEL_GOOGLE_CLIENT_SECRET`) |
 | `--portal-domains` | `""` | comma-separated domains whose Google Workspace accounts may sign in (or `$MUNNEL_PORTAL_DOMAINS`) |
+| `--downloads-dir` | `""` | prebuilt clients (`munnel-<os>-<arch>[.exe]`) the portal serves at `/download/` and installs with `/install.sh`; the Docker image has them in `/downloads` |
 | `--portal-key-file` | `""` | HMAC key for portal cookies (or `$MUNNEL_PORTAL_KEY`; random per start if unset) |
 | `--public-scheme` | `http` | URL scheme (use `https` behind Caddy/Cloudflare) |
 | `--public-port` | `""` | port in generated URLs (defaults to the proxy port; set `443` behind a TLS proxy so clients see clean `https://sub.domain` URLs) |
