@@ -534,6 +534,14 @@ func TestPortal_PostGuards(t *testing.T) {
 	form := url.Values{"csrf": {csrf}, "name": {"erin"}, "ttl": {"30d"}}
 	_, port, _ := net.SplitHostPort(env.proxyAddr)
 
+	// The mint helper sets Origin by hand, but a browser derives it from the
+	// page's Referrer-Policy: under no-referrer it sends "Origin: null" even
+	// same-origin, and the guard below would refuse every real user.
+	page, _ := get(t, b, env.base+"/app")
+	if got := page.Header.Get("Referrer-Policy"); got != "same-origin" {
+		t.Fatalf("/app Referrer-Policy = %q, want same-origin (browsers must send a real Origin)", got)
+	}
+
 	// A page on a tunnel subdomain is same-site with the portal, so the
 	// browser sends the session cookie; the Origin check must stop it.
 	if status, tok := env.mint(t, b, "http://evil.localhost:"+port, form); status != http.StatusForbidden || tok != "" {
